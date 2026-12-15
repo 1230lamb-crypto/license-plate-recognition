@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>車牌辨識小程式｜影像處理期末作業</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --ink:#1c2230; --sub:#596376; --line:#d8dce4; --accent:#1f56c4; --tag1:#dff3e4; --tag1t:#17612c; --tag2:#fdecd0; --tag2t:#7a4a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#13161c; --card:#1c212a; --ink:#e7eaf0; --sub:#98a2b4; --line:#2d3441; --accent:#6c9cff; --tag1:#1f3a28; --tag1t:#8fd6a3; --tag2:#43321a; --tag2t:#f0c27a; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif; line-height:1.6; }
+  header, main { max-width:1100px; margin:auto; padding:0 20px; }
+  header { padding-top:20px; }
+  h1 { font-size:1.25rem; margin:0 0 4px; }
+  header p { margin:0; color:var(--sub); font-size:.9rem; }
+  main { display:grid; grid-template-columns:270px 1fr; gap:16px; padding-top:14px; padding-bottom:40px; }
+  @media (max-width:780px){ main{grid-template-columns:1fr;} }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  h2 { font-size:.95rem; margin:14px 0 6px; } h2:first-child { margin-top:0; }
+  label { display:block; font-size:.85rem; color:var(--sub); margin-top:8px; }
+  input[type=range], input[type=file], button { width:100%; font:inherit; }
+  button { padding:8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink); cursor:pointer; margin-top:8px; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .tag { display:inline-block; font-size:.72rem; padding:0 6px; border-radius:4px; margin-left:6px; vertical-align:middle; }
+  .t1 { background:var(--tag1); color:var(--tag1t); } .t2 { background:var(--tag2); color:var(--tag2t); }
+  .main-col { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  canvas { width:100%; height:auto; display:block; border:1px solid var(--line); border-radius:6px; background:var(--card); }
+  #result { cursor:crosshair; touch-action:none; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; }
+  figure { margin:0; } figcaption { font-size:.8rem; color:var(--sub); margin-bottom:3px; }
+  .plate-row { display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  #plate { max-width:320px; width:auto; height:auto; }
+  #text { font-size:1.9rem; font-weight:700; letter-spacing:.08em; min-height:2.6rem; }
+  #status { font-size:.85rem; color:var(--sub); margin-top:10px; min-height:1.4em; }
+  .hint { font-size:.8rem; color:var(--sub); margin:4px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>車牌辨識小程式</h1>
+  <p>先用影像處理找出車牌位置，再用 OCR 讀出文字。全部在瀏覽器內執行，不會上傳圖片。</p>
+</header>
+
+<main>
+  <section class="panel" aria-label="控制面板">
+    <h2>1. 選擇車輛照片</h2>
+    <input type="file" id="file" accept="image/*">
+    <p class="hint">建議使用正面、光線充足、車牌清楚的照片。</p>
+
+    <h2>2. 調整參數</h2>
+    <label for="thr">二值化門檻：<span id="thrv">—</span></label>
+    <input type="range" id="thr" min="10" max="250" value="100">
+    <label for="kw">字元合併寬度：<span id="kwv">—</span></label>
+    <input type="range" id="kw" min="5" max="80" value="24">
+    <button class="primary" id="run" disabled>重新定位車牌</button>
+    <p class="hint">找不到或框錯時，可在「定位結果」圖上直接拖曳，手動框選車牌。</p>
+
+    <h2>3. 讀取文字</h2>
+    <button class="primary" id="ocr" disabled>辨識車牌文字</button>
+    <div id="status" role="status">請先選擇一張圖片。</div>
+
+    <h2>處理流程</h2>
+    <p class="hint">灰階 <span class="tag t1">課程</span><br>
+    直方圖等化 <span class="tag t1">課程</span><br>
+    Sobel 邊緣偵測 <span class="tag t1">課程</span><br>
+    BBox 框出目標 <span class="tag t1">課程</span><br>
+    二值化、膨脹、連通區域篩選 <span class="tag t2">延伸</span><br>
+    Tesseract.js 文字辨識 <span class="tag t2">延伸</span></p>
+  </section>
+
+  <section class="main-col">
+    <div class="panel">
+      <h2>定位結果（黃框：候選，紅框：選定）</h2>
+      <canvas id="result" width="400" height="260"></canvas>
+    </div>
+    <div class="panel">
+      <h2>辨識結果</h2>
+      <div class="plate-row">
+        <canvas id="plate" width="200" height="60"></canvas>
+        <div id="text" aria-live="polite">—</div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>每一步的中間結果</h2>
+      <div class="steps" id="steps"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const src = document.createElement('canvas'), sctx = src.getContext('2d', {willReadFrequently:true});
+const res = $('result'), rctx = res.getContext('2d');
+const plateC = $('plate'), pctx = plateC.getContext('2d');
+let W = 0, H = 0, hasImg = false, rect = null, candidates = [], firstRun = true;
+
+const STEP_NAMES = ['灰階','直方圖等化','Sobel 垂直邊緣','二值化','膨脹合併'];
+STEP_NAMES.forEach((n, i) => {
+  $('steps').insertAdjacentHTML('beforeend',
+    `<figure><figcaption>${n}<span class="tag ${i < 3 ? 't1">課程' : 't2">延伸'}</span></figcaption><canvas id="s${i}" width="100" height="60"></canvas></figure>`);
+});
+function setStatus(t){ $('status').textContent = t; }
+const clamp = v => v < 0 ? 0 : v > 255 ? 255 : v;
+
+function showGray(id, a){
+  const c = $(id); c.width = W; c.height = H;
+  const ctx = c.getContext('2d'), im = ctx.createImageData(W, H);
+  for (let i = 0; i < a.length; i++){ const v = a[i]; im.data[i*4]=im.data[i*4+1]=im.data[i*4+2]=v; im.data[i*4+3]=255; }
+  ctx.putImageData(im, 0, 0);
+}
+
+// ---------- 載入圖片 ----------
+$('file').addEventListener('change', e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    const s = Math.min(1, 900 / Math.max(img.width, img.height));
+    W = Math.round(img.width * s); H = Math.round(img.height * s);
+    src.width = res.width = W; src.height = res.height = H;
+    sctx.drawImage(img, 0, 0, W, H);
+    hasImg = true; firstRun = true; rect = null;
+    $('kw').value = Math.max(5, Math.round(W * 0.03));
+    $('run').disabled = false;
+    run();
+  };
+  img.src = URL.createObjectURL(f);
+});
+
+// ---------- 影像處理流程 ----------
+function otsu(a){
+  const h = new Array(256).fill(0); a.forEach(v => h[v]++);
+  const n = a.length; let sum = 0; for (let i = 0; i < 256; i++) sum += i * h[i];
+  let sb = 0, wb = 0, best = 0, th = 0;
+  for (let t = 0; t < 256; t++){
+    wb += h[t]; if (!wb) continue; const wf = n - wb; if (!wf) break;
+    sb += t * h[t]; const mb = sb / wb, mf = (sum - sb) / wf, v = wb * wf * (mb - mf) ** 2;
+    if (v > best){ best = v; th = t; }
+  }
+  return th;
+}
+// 以前綴和做二值影像的矩形膨脹（視窗內有任何 1 就輸出 1）
+function dilate(bin, kw, kh){
+  const tmp = new Uint8Array(W * H), out = new Uint8Array(W * H);
+  const rx = kw >> 1, ry = kh >> 1;
+  for (let y = 0; y < H; y++){
+    const p = new Int32Array(W + 1);
+    for (let x = 0; x < W; x++) p[x+1] = p[x] + bin[y*W+x];
+    for (let x = 0; x < W; x++) tmp[y*W+x] = p[Math.min(W, x+rx+1)] - p[Math.max(0, x-rx)] > 0 ? 1 : 0;
+  }
+  for (let x = 0; x < W; x++){
+    const p = new Int32Array(H + 1);
+    for (let y = 0; y < H; y++) p[y+1] = p[y] + tmp[y*W+x];
+    for (let y = 0; y < H; y++) out[y*W+x] = p[Math.min(H, y+ry+1)] - p[Math.max(0, y-ry)] > 0 ? 1 : 0;
+  }
+  return out;
+}
+
+function run(){
+  if (!hasImg) return;
+  const d = sctx.getImageData(0, 0, W, H).data, N = W * H;
+  // 1 灰階
+  const gray = new Uint8Array(N);
+  for (let i = 0; i < N; i++) gray[i] = Math.round(0.299*d[i*4] + 0.587*d[i*4+1] + 0.114*d[i*4+2]);
+  showGray('s0', gray);
+  // 2 直方圖等化
+  const h = new Array(256).fill(0); gray.forEach(v => h[v]++);
+  const cdf = []; let c = 0; for (let i = 0; i < 256; i++){ c += h[i]; cdf[i] = c; }
+  const cmin = cdf.find(v => v > 0), den = Math.max(1, N - cmin);
+  const eq = gray.map(v => Math.round((cdf[v] - cmin) / den * 255));
+  showGray('s1', eq);
+  // 3 Sobel 垂直邊緣（Gx）：車牌字元有密集的垂直筆畫
+  const edge = new Uint8Array(N);
+  for (let y = 1; y < H-1; y++) for (let x = 1; x < W-1; x++){
+    const i = y*W + x;
+    const gx = -eq[i-W-1] + eq[i-W+1] - 2*eq[i-1] + 2*eq[i+1] - eq[i+W-1] + eq[i+W+1];
+    edge[i] = clamp(Math.abs(gx));
+  }
+  showGray('s2', edge);
+  // 4 二值化
+  if (firstRun){ $('thr').value = Math.max(10, Math.min(250, otsu(edge))); firstRun = false; }
+  const thr = +$('thr').value; $('thrv').textContent = thr;
+  const bin = new Uint8Array(N); for (let i = 0; i < N; i++) bin[i] = edge[i] > thr ? 1 : 0;
+  showGray('s3', bin.map(v => v * 255));
+  // 5 膨脹：把同一塊車牌的字元連成一個區域
+  const kw = +$('kw').value; $('kwv').textContent = kw;
+  const dil = dilate(bin, kw, Math.max(3, Math.round(kw / 4)));
+  showGray('s4', dil.map(v => v * 255));
+  // 連通區域 → 以長寬比與邊緣密度篩選
+  candidates = findBoxes(dil, bin);
+  rect = candidates.length ? candidates[0] : null;
+  drawResult();
+  if (rect){ cropPlate(); setStatus(`找到 ${candidates.length} 個候選區域，已選最可能者。`); }
+  else { clearPlate(); setStatus('沒有找到車牌，可調整參數，或直接在圖上拖曳框選。'); }
+}
+
+function findBoxes(dil, bin){
+  const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), out = [];
+  for (let s = 0; s < W * H; s++){
+    if (!dil[s] || seen[s]) continue;
+    let sp = 0, minx = W, maxx = 0, miny = H, maxy = 0, cnt = 0;
+    stack[sp++] = s; seen[s] = 1;
+    while (sp){
+      const p = stack[--sp], x = p % W, y = (p / W) | 0; cnt++;
+      if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
+      if (x > 0 && dil[p-1] && !seen[p-1]){ seen[p-1]=1; stack[sp++]=p-1; }
+      if (x < W-1 && dil[p+1] && !seen[p+1]){ seen[p+1]=1; stack[sp++]=p+1; }
+      if (y > 0 && dil[p-W] && !seen[p-W]){ seen[p-W]=1; stack[sp++]=p-W; }
+      if (y < H-1 && dil[p+W] && !seen[p+W]){ seen[p+W]=1; stack[sp++]=p+W; }
+    }
+    const bw = maxx-minx+1, bh = maxy-miny+1, area = bw*bh, ratio = bw/bh;
+    if (ratio < 1.8 || ratio > 6.5 || area < W*H*0.002 || area > W*H*0.35 || cnt/area < 0.5) continue;
+    let e = 0;
+    for (let y = miny; y <= maxy; y++) for (let x = minx; x <= maxx; x++) e += bin[y*W+x];
+    out.push({x:minx, y:miny, w:bw, h:bh, score:(e / area) * Math.sqrt(area)});
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
+function drawResult(){
+  rctx.drawImage(src, 0, 0);
+  rctx.lineWidth = Math.max(2, W / 250);
+  rctx.strokeStyle = '#ffd60a';
+  candidates.slice(1).forEach(r => rctx.strokeRect(r.x, r.y, r.w, r.h));
+  if (rect){ rctx.strokeStyle = '#ff3b30'; rctx.strokeRect(rect.x, rect.y, rect.w, rect.h); }
+}
+
+// ---------- 裁切車牌 ----------
+function cropPlate(){
+  const pad = 4, x = Math.max(0, rect.x - pad), y = Math.max(0, rect.y - pad);
+  const w = Math.min(W - x, rect.w + pad*2), h = Math.min(H - y, rect.h + pad*2);
+  const k = Math.max(1, 90 / h);
+  plateC.width = Math.round(w * k); plateC.height = Math.round(h * k);
+  pctx.filter = 'grayscale(1) contrast(1.4)';
+  pctx.drawImage(src, x, y, w, h, 0, 0, plateC.width, plateC.height);
+  pctx.filter = 'none';
+  $('ocr').disabled = false; $('text').textContent = '—';
+}
+function clearPlate(){ pctx.clearRect(0, 0, plateC.width, plateC.height); $('ocr').disabled = true; $('text').textContent = '—'; }
+
+// ---------- 手動框選 ----------
+let drag = null;
+function pos(e){ const b = res.getBoundingClientRect(); return {x:(e.clientX-b.left)*W/b.width, y:(e.clientY-b.top)*H/b.height}; }
+res.addEventListener('pointerdown', e => { if (!hasImg) return; res.setPointerCapture(e.pointerId); drag = pos(e); });
+res.addEventListener('pointermove', e => {
+  if (!drag) return; const p = pos(e);
+  rect = {x:Math.min(drag.x,p.x), y:Math.min(drag.y,p.y), w:Math.abs(p.x-drag.x), h:Math.abs(p.y-drag.y)};
+  drawResult();
+});
+res.addEventListener('pointerup', () => {
+  if (!drag) return; drag = null;
+  if (rect && rect.w > 10 && rect.h > 5){ cropPlate(); setStatus('已使用手動框選的區域。'); }
+});
+
+// ---------- OCR（延伸功能） ----------
+let worker = null;
+function loadTesseract(){
+  return new Promise((ok, no) => {
+    if (window.Tesseract) return ok();
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    s.onload = ok; s.onerror = no; document.head.appendChild(s);
+  });
+}
+$('ocr').addEventListener('click', async () => {
+  $('ocr').disabled = true;
+  try {
+    setStatus('載入文字辨識模型中（第一次較慢）…');
+    await loadTesseract();
+    if (!worker){
+      worker = await Tesseract.createWorker('eng');
+      await worker.setParameters({ tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', tessedit_pageseg_mode:'7' });
+    }
+    setStatus('辨識中…');
+    const { data } = await worker.recognize(plateC);
+    const t = data.text.replace(/[^A-Z0-9-]/g, '');
+    $('text').textContent = t || '（讀不到文字）';
+    setStatus(t ? '完成。若有 O/0、B/8 等混淆，請以目視為準。' : '讀不到文字，請調整參數或重新框選車牌。');
+  } catch (err) {
+    setStatus('文字辨識模組載入失敗，請檢查網路後再試。');
+  }
+  $('ocr').disabled = false;
+});
+
+$('run').addEventListener('click', run);
+$('thr').addEventListener('change', run);
+$('kw').addEventListener('change', run);
+$('thr').addEventListener('input', e => $('thrv').textContent = e.target.value);
+$('kw').addEventListener('input', e => $('kwv').textContent = e.target.value);
+</script>
+</body>
+</html>
