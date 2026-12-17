@@ -81,7 +81,7 @@
       <h2>辨識結果</h2>
       <div class="plate-row">
         <canvas id="plate" width="200" height="60"></canvas>
-        <div id="text" aria-live="polite">—</div>
+        <div id="text" aria-live="polite" contenteditable="true" spellcheck="false" title="可點一下手動修改">—</div>
       </div>
     </div>
     <div class="panel">
@@ -265,6 +265,53 @@ function loadTesseract(){
     s.onload = ok; s.onerror = no; document.head.appendChild(s);
   });
 }
+// 前處理：裁掉邊框、放大、補白邊，並產生原圖與三種二值化版本
+function makeVariants(){
+  const sw = plateC.width, sh = plateC.height;
+  const ix = Math.round(sw*0.04), iy = Math.round(sh*0.1);
+  const cw = sw - ix*2, ch = sh - iy*2, pad = 24, s = Math.max(1, 110 / ch);
+  const base = document.createElement('canvas');
+  base.width = Math.round(cw*s) + pad*2; base.height = Math.round(ch*s) + pad*2;
+  const bx = base.getContext('2d'); bx.fillStyle = '#fff'; bx.fillRect(0, 0, base.width, base.height);
+  bx.drawImage(plateC, ix, iy, cw, ch, pad, pad, base.width - pad*2, base.height - pad*2);
+  const im = bx.getImageData(0, 0, base.width, base.height), n = base.width * base.height;
+  const g = new Uint8Array(n);
+  for (let i = 0; i < n; i++) g[i] = Math.round(0.299*im.data[i*4] + 0.587*im.data[i*4+1] + 0.114*im.data[i*4+2]);
+  const t0 = otsu(g), list = [base];
+  [1, 0.85, 1.15].forEach(f => {
+    const t = t0 * f, c = document.createElement('canvas'); c.width = base.width; c.height = base.height;
+    const x = c.getContext('2d'), o = x.createImageData(base.width, base.height);
+    let dark = 0; for (let i = 0; i < n; i++) if (g[i] <= t) dark++;
+    const inv = dark > n / 2; // 讓占少數的文字變成黑色
+    for (let i = 0; i < n; i++){ let v = g[i] > t ? 255 : 0; if (inv) v = 255 - v; o.data[i*4]=o.data[i*4+1]=o.data[i*4+2]=v; o.data[i*4+3]=255; }
+    x.putImageData(o, 0, 0); list.push(c);
+  });
+  return list;
+}
+
+// 依台灣車牌常見格式（L=英文、D=數字）修正位置上明顯錯誤的字元
+const L2D = {O:'0', Q:'0', D:'0', I:'1', L:'1', Z:'2', S:'5', G:'6', B:'8'};
+const D2L = {'0':'O', '1':'I', '2':'Z', '5':'S', '6':'G', '8':'B'};
+const PATTERNS = ['LLLDDDD', 'LLDDDD', 'DDDDLL', 'LLLDDD', 'DDDLLL'];
+function fitFormat(raw){
+  let best = null;
+  for (const pat of PATTERNS){
+    if (pat.length !== raw.length) continue;
+    let ch = 0, t = '';
+    for (let i = 0; i < raw.length; i++){
+      const c = raw[i], isD = /\d/.test(c);
+      if (pat[i] === 'D' && !isD){ t += L2D[c] || c; ch++; }
+      else if (pat[i] === 'L' && isD){ t += D2L[c] || c; ch++; }
+      else t += c;
+    }
+    const ok = PATTERNS.length && new RegExp('^' + pat.replace(/L/g, '[A-Z]').replace(/D/g, '\\d') + '$').test(t);
+    if (ok && ch <= 2 && (!best || ch < best.changes)) best = { text:t, changes:ch, ok:true };
+  }
+  const r = best || { text:raw, changes:0, ok:false };
+  r.text = r.text.replace(/^([A-Z]+)(\d+)$/, '$1-$2').replace(/^(\d+)([A-Z]+)$/, '$1-$2');
+  return r;
+}
+
 $('ocr').addEventListener('click', async () => {
   $('ocr').disabled = true;
   try {
@@ -272,13 +319,23 @@ $('ocr').addEventListener('click', async () => {
     await loadTesseract();
     if (!worker){
       worker = await Tesseract.createWorker('eng');
-      await worker.setParameters({ tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', tessedit_pageseg_mode:'7' });
+      await worker.setParameters({ tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'7' });
     }
-    setStatus('辨識中…');
-    const { data } = await worker.recognize(plateC);
-    const t = data.text.replace(/[^A-Z0-9-]/g, '');
-    $('text').textContent = t || '（讀不到文字）';
-    setStatus(t ? '完成。若有 O/0、B/8 等混淆，請以目視為準。' : '讀不到文字，請調整參數或重新框選車牌。');
+    setStatus('辨識中（用 4 種前處理各辨識一次）…');
+    const cands = [];
+    for (const c of makeVariants()){
+      const { data } = await worker.recognize(c);
+      const raw = data.text.replace(/[^A-Z0-9]/g, '');
+      if (!raw) continue;
+      const f = fitFormat(raw);
+      cands.push({ text:f.text, conf:data.confidence, score:data.confidence + (f.ok ? 30 : 0) - f.changes * 5 });
+    }
+    cands.sort((a, b) => b.score - a.score);
+    const alts = [...new Set(cands.slice(1).map(c => c.text).filter(t => t !== (cands[0] || {}).text))];
+    $('text').textContent = cands.length ? cands[0].text : '（讀不到文字）';
+    setStatus(cands.length
+      ? '完成。' + (alts.length ? '其他候選：' + alts.join('、') + '。' : '') + '結果可直接點一下手動修改。'
+      : '讀不到文字，請調整參數或重新框選車牌。');
   } catch (err) {
     setStatus('文字辨識模組載入失敗，請檢查網路後再試。');
   }
